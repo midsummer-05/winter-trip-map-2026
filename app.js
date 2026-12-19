@@ -17,6 +17,7 @@
   ];
   const MAX_PEOPLE = 12;
   const PACKING_KEY = 'travel-map-packing-checked-v1';
+  const TODO_KEY = 'travel-map-todo-checked-v1';
 
   const state = {
     trip: null,
@@ -29,6 +30,7 @@
     pendingRemote: null,
     sse: null,
     draggingStopId: null,
+    pickingPoint: false,
   };
 
   let map = null;
@@ -36,6 +38,7 @@
   let routeLayer = null;
   let clusterLayer = null;
   const markerById = new Map();
+  let checklistEditing = null;
 
   const $ = (id) => document.getElementById(id);
   const sidePanel = $('sidePanel');
@@ -235,9 +238,11 @@
         const children = cluster.getAllChildMarkers();
         const colors = new Set(children.map((m) => m.options.dayColor || '#102a43'));
         const color = colors.size === 1 ? [...colors][0] : '#102a43';
+        const clusterBadges = (children.some((m) => m.options.isRouteStart) ? '<i class="route-badge start" aria-hidden="true">起</i>' : '') +
+          (children.some((m) => m.options.isRouteEnd) ? '<i class="route-badge end" aria-hidden="true">终</i>' : '');
         return L.divIcon({
           className: 'trip-cluster',
-          html: '<div class="trip-cluster-inner" style="--cluster-color:' + esc(color) + '">' + cluster.getChildCount() + '</div>',
+          html: '<div class="trip-cluster-inner" style="--cluster-color:' + esc(color) + '">' + cluster.getChildCount() + clusterBadges + '</div>',
           iconSize: L.point(48, 48),
           iconAnchor: L.point(24, 24),
         });
@@ -291,11 +296,26 @@
 
   function applyServerPayload(payload) {
     if (!payload || !payload.data) return;
+    sortTripStops(payload.data);
     state.trip = payload.data;
     state.revision = payload.revision;
     state.updatedAt = payload.updatedAt;
     if (state.filter !== 'all' && !findDayById(state.filter)) state.filter = 'all';
     if (state.selectedStopId && !findStop(state.selectedStopId)) state.selectedStopId = null;
+  }
+
+  function sortTripStops(trip) {
+    for (const day of trip.days) {
+      const ordered = day.stops.map((stop, index) => ({
+        stop, index, time: parseTimeStart(stop.time),
+      }));
+      ordered.sort((a, b) => {
+        const ta = a.time === null ? Number.POSITIVE_INFINITY : a.time;
+        const tb = b.time === null ? Number.POSITIVE_INFINITY : b.time;
+        return ta === tb ? a.index - b.index : ta - tb;
+      });
+      day.stops = ordered.map((item) => item.stop);
+    }
   }
 
   function readStaticPeople() {
@@ -404,6 +424,7 @@
       showToast('这是 GitHub Pages 只读展示版，不会修改行程或预算数据。', 'info');
       return false;
     }
+    sortTripStops(nextData);
     if (state.saving) {
       showToast('正在保存，请稍候…', 'info');
       return false;
@@ -473,14 +494,18 @@
     mapBudget.title = '按各日选择的分摊人数估算的当地费用，不含机票及购物；每日预算可在右侧修改。';
   }
 
-  function popupHtml(day, stop) {
+  function popupHtml(day, stop, groupEntries) {
     const play = stop.play;
+    const groupHtml = groupEntries && groupEntries.length > 1
+      ? '<div class="popup-group"><b>同一位置的 ' + groupEntries.length + ' 条记录</b>' + groupEntries.map((entry) => '<span>' + esc(entry.day.short) + ' ' + esc(entry.stop.time) + ' · ' + esc(entry.stop.place) + '</span>').join('') + '</div>'
+      : '';
     return '<div class="popup-card" style="--c:' + esc(day.color) + '">' +
       '<div class="popup-meta"><span class="popup-day">' + esc(day.short) + ' ' + esc(day.weekday) + '</span><span>' + esc(stop.time) + '</span><span class="popup-type">' + esc(TYPE_LABEL[stop.type] || '其他') + '</span></div>' +
       '<div class="popup-title">' + esc(stop.place) + '</div>' +
       '<p class="popup-note">' + esc(stop.note || '') + '</p>' +
       (stop.costNote ? '<div class="popup-budget"><b>预算注记</b>　' + esc(stop.costNote) + '</div>' : '') +
       (play ? '<div class="popup-play"><b>可玩性</b>　好玩 ' + starText(play.fun) + ' · 方便 ' + starText(play.ease) + '<br>' + esc(play.booking || '') + '</div>' : '') +
+      groupHtml +
       (STATIC_MODE ? '' : '<div class="popup-actions"><button type="button" class="popup-edit-btn" data-popup-edit-stop="' + esc(stop.id) + '">编辑这一站</button></div>') +
       '</div>';
   }
@@ -520,24 +545,125 @@
     routeLayer.clearLayers();
     markerById.clear();
 
-    for (const day of visibleDays()) {
+    const visible = visibleDays();
+    const groups = new Map();
+    for (const day of visible) {
+      let firstGroup = null;
+      let lastGroup = null;
+      for (let i = 0; i < day.stops.length; i += 1) {
+        const stop = day.stops[i];
+        if (stop.kind === 'flight' || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng)) continue;
+        const key = stop.lat.toFixed(4) + ',' + stop.lng.toFixed(4);
+        let group = groups.get(key);
+        if (!group) {
+          group = { lat: stop.lat, lng: stop.lng, entries: [] };
+          groups.set(key, group);
+        }
+        group.entries.push({ day, stop, order: i + 1 });
+        // Optional "what if" entries stay on the map but are not the daily route endpoint.
+        if (stop.type !== 'optional' && parseTimeStart(stop.time) !== null) {
+          if (!firstGroup) firstGroup = group;
+          lastGroup = group;
+        }
+      }
+      if (firstGroup) firstGroup.isStart = true;
+      if (lastGroup) lastGroup.isEnd = true;
+    }
+
+    // One marker per physical location across all visible days. Multiple
+    // visits keep their timeline cards; the marker popup lists every visit.
+    for (const group of groups.values()) {
+      const primary = group.entries[0];
+      const day = primary.day;
+      const stop = primary.stop;
+      const badges = (group.isStart ? '<i class="route-badge start" aria-hidden="true">起</i>' : '') +
+        (group.isEnd ? '<i class="route-badge end" aria-hidden="true">终</i>' : '');
+      const icon = L.divIcon({
+        className: 'trip-marker-wrap',
+        html: '<div class="trip-marker" style="--c:' + esc(day.color) + '"><span>' + primary.order + '</span>' + badges + '</div>',
+        iconSize: [32, 32],
+        iconAnchor: [16, 16],
+        popupAnchor: [0, -14],
+      });
+      const titleParts = group.entries.map((entry) => entry.stop.time + ' · ' + entry.stop.place).join(' / ');
+      const marker = L.marker([group.lat, group.lng], {
+        icon,
+        draggable: !STATIC_MODE,
+        keyboard: true,
+        title: (titleParts.length > 160 ? titleParts.slice(0, 160) + '…' : titleParts) + (group.entries.length > 1 ? '（同位置 ' + group.entries.length + ' 条记录）' : ''),
+        alt: stop.place,
+        riseOnHover: true,
+      });
+      marker.options.dayColor = day.color;
+      marker.options.stopId = stop.id;
+      marker.options.stopIds = group.entries.map((entry) => entry.stop.id);
+      marker.options.isRouteStart = Boolean(group.isStart);
+      marker.options.isRouteEnd = Boolean(group.isEnd);
+      marker.bindPopup(popupHtml(day, stop, group.entries), { className: 'trip-popup', maxWidth: 320, minWidth: 236, autoPanPadding: [22, 22] });
+      marker.on('click', () => setSelectedStop(stop.id, true));
+      marker.on('dragstart', () => {
+        state.dragging = true;
+        state.draggingStopId = stop.id;
+        marker.closePopup();
+      });
+      marker.on('dragend', async (event) => {
+        state.dragging = false;
+        await handleMarkerGroupDrag(group.entries.map((entry) => entry.stop.id), event.target.getLatLng());
+      });
+      for (const entry of group.entries) markerById.set(entry.stop.id, marker);
+      clusterLayer.addLayer(marker);
+      const el = marker.getElement();
+      if (el && group.entries.some((entry) => entry.stop.id === state.selectedStopId)) el.classList.add('is-selected');
+    }
+
+    for (const day of visible) {
       let previous = null;
       for (let i = 0; i < day.stops.length; i += 1) {
         const stop = day.stops[i];
-        let startPoint = null, endPoint = null, markerPoint = null, arc = null;
+        let startPoint = null, endPoint = null;
         if (stop.kind === 'flight') {
           if (!stop.flightFrom || !stop.flightTo) continue;
-          arc = makeFlightArc(stop.flightFrom, stop.flightTo);
+          const arc = makeFlightArc(stop.flightFrom, stop.flightTo);
           startPoint = [stop.flightFrom.lat, stop.flightFrom.lng];
           endPoint = [stop.flightTo.lat, stop.flightTo.lng];
-          markerPoint = [arc.mid.lat, arc.mid.lng];
           addPolyline(arc.points, { color: '#ffffff', weight: 5.4, opacity: 0.6 });
           addPolyline(arc.points, { color: day.color, weight: 2.3, opacity: 0.9, dashArray: '3 8', lineCap: 'round' });
+          const icon = L.divIcon({
+            className: 'trip-marker-wrap',
+            html: '<div class="trip-marker plane" style="--c:' + esc(day.color) + '"><span>✈</span></div>',
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -14],
+          });
+          const marker = L.marker([arc.mid.lat, arc.mid.lng], {
+            icon,
+            draggable: !STATIC_MODE,
+            keyboard: true,
+            title: stop.time + ' · ' + stop.place,
+            alt: stop.place,
+            riseOnHover: true,
+          });
+          marker.options.dayColor = day.color;
+          marker.options.stopId = stop.id;
+          marker.bindPopup(popupHtml(day, stop), { className: 'trip-popup', maxWidth: 320, minWidth: 236, autoPanPadding: [22, 22] });
+          marker.on('click', () => setSelectedStop(stop.id, true));
+          marker.on('dragstart', () => {
+            state.dragging = true;
+            state.draggingStopId = stop.id;
+            marker.closePopup();
+          });
+          marker.on('dragend', async (event) => {
+            state.dragging = false;
+            await handleMarkerDrag(stop.id, event.target.getLatLng());
+          });
+          markerById.set(stop.id, marker);
+          clusterLayer.addLayer(marker);
+          const el = marker.getElement();
+          if (el && state.selectedStopId === stop.id) el.classList.add('is-selected');
         } else {
           if (!Number.isFinite(stop.lat) || !Number.isFinite(stop.lng)) continue;
           startPoint = [stop.lat, stop.lng];
           endPoint = startPoint;
-          markerPoint = startPoint;
         }
         if (previous && previous.point && startPoint) {
           const optional = /【/.test(previous.stop.place) || /【/.test(stop.place) || previous.stop.type === 'optional' || stop.type === 'optional';
@@ -546,50 +672,16 @@
           addPolyline([previous.point, startPoint], lineOpts);
         }
         previous = endPoint ? { point: endPoint, stop } : previous;
-
-        const isFlight = stop.kind === 'flight';
-        const icon = L.divIcon({
-          className: 'trip-marker-wrap',
-          html: '<div class="trip-marker' + (isFlight ? ' plane' : '') + '" style="--c:' + esc(day.color) + '"><span>' + (isFlight ? '✈' : String(i + 1)) + '</span></div>',
-          iconSize: [32, 32],
-          iconAnchor: [16, 16],
-          popupAnchor: [0, -14],
-        });
-        const marker = L.marker(markerPoint, {
-          icon,
-          draggable: !STATIC_MODE,
-          keyboard: true,
-          title: stop.time + ' · ' + stop.place,
-          alt: stop.place,
-          riseOnHover: true,
-        });
-        marker.options.dayColor = day.color;
-        marker.options.stopId = stop.id;
-        marker.bindPopup(popupHtml(day, stop), { className: 'trip-popup', maxWidth: 320, minWidth: 236, autoPanPadding: [22, 22] });
-        marker.on('click', () => setSelectedStop(stop.id, true));
-        marker.on('dragstart', () => {
-          state.dragging = true;
-          state.draggingStopId = stop.id;
-          marker.closePopup();
-        });
-        marker.on('dragend', async (event) => {
-          state.dragging = false;
-          const latlng = event.target.getLatLng();
-          await handleMarkerDrag(stop.id, latlng);
-        });
-        markerById.set(stop.id, marker);
-        clusterLayer.addLayer(marker);
-        const el = marker.getElement();
-        if (el && state.selectedStopId === stop.id) el.classList.add('is-selected');
       }
     }
     applyMarkerSelection(state.selectedStopId);
   }
 
   function applyMarkerSelection(stopId) {
-    for (const [id, marker] of markerById.entries()) {
+    const selected = markerById.get(stopId);
+    for (const marker of new Set(markerById.values())) {
       const el = marker.getElement();
-      if (el) el.classList.toggle('is-selected', id === stopId);
+      if (el) el.classList.toggle('is-selected', marker === selected);
     }
   }
 
@@ -630,7 +722,7 @@
       '</div>' +
       '<div class="overview-breakdown">' + breakdown + '</div>' +
       '<p class="overview-note">' + esc(meta.budgetBasis || '') + '</p>' +
-      '<div class="overview-foot"><span>' + (STATIC_MODE ? 'GitHub Pages 只读展示 · 分摊人数可本机切换 · 数据为 2026-12-19 版本' : '每天可切换分摊人数 · 修改自动保存并实时同步') + '</span><span>核验 ' + esc(meta.verified || '') + '</span></div>' +
+      '<div class="overview-foot"><span>' + (STATIC_MODE ? 'GitHub Pages 只读展示 · 分摊人数可本机切换' : '每天可切换分摊人数 · 修改自动保存并实时同步') + '</span><span>核验 ' + esc(meta.verified || '') + '</span></div>' +
       '</section>';
   }
 
@@ -701,7 +793,9 @@
       '<div class="day-head">' +
         '<div class="day-chip" aria-hidden="true"><span class="day-chip-short">' + esc(day.short) + '</span><span class="day-chip-weekday">' + esc(day.weekday) + '</span></div>' +
         '<div class="day-heading"><h2 class="day-name">' + esc(day.title) + '</h2><p class="day-theme">' + esc(day.theme) + '</p></div>' +
-        '<div class="day-side"><span class="day-total-label">当日人均（' + people + ' 人分摊）</span><span class="day-total">' + fmtRange(total.min, total.max) + '</span>' + (STATIC_MODE ? '' : '<div class="day-tools"><button type="button" class="text-btn" data-action="edit-budget" data-day-id="' + esc(day.id) + '">编辑预算</button><button type="button" class="text-btn" data-action="add-stop" data-day-id="' + esc(day.id) + '">＋ 加一站</button></div>') + '</div>' +
+        '<div class="day-side"><span class="day-total-label">当日人均（' + people + ' 人分摊）</span><span class="day-total">' + fmtRange(total.min, total.max) + '</span>' +
+        (STATIC_MODE ? '' : '<div class="day-tools"><button type="button" class="text-btn" data-action="edit-budget" data-day-id="' + esc(day.id) + '">编辑预算</button><button type="button" class="text-btn" data-action="add-stop" data-day-id="' + esc(day.id) + '">＋ 加一站</button></div>') +
+        '</div>' +
       '</div>' +
       '<div class="budget-grid" aria-label="当日人均预算">' + budgetCells + '</div>' +
       '<div class="budget-meta"><span class="split-inline">每人 · 按 <select class="split-select" data-split-day="' + esc(day.id) + '" aria-label="选择 ' + esc(day.short) + ' 的预算分摊人数" title="选择当天分摊人数（1–12 人）">' + peopleOptions + '</select> 人同行分摊房费/车费</span><span>不含机票</span></div>' +
@@ -758,6 +852,7 @@
   function switchFilter(filterId) {
     if (state.saving || state.dragging) return;
     if (filterId !== 'all' && !findDayById(filterId)) return;
+    if (state.pickingPoint) clearPointPickUi();
     state.filter = filterId;
     state.selectedStopId = null;
     if (map) map.closePopup();
@@ -767,8 +862,32 @@
   // ---------------------------------------------------------------------------
   // Editing
   // ---------------------------------------------------------------------------
-  function fallbackStopPoint(day) {
+  function parseTimeStart(text) {
+    const match = String(text || '').match(/(\d{1,2})\s*[:：]\s*(\d{2})/);
+    if (!match) return null;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59) return null;
+    return hour * 60 + minute;
+  }
+  function fallbackStopPoint(day, timeText) {
     if (day) {
+      // A new stop has no geocoder. Put it near the stop with the closest
+      // start time, not at the last stop of the day (which is often a distant
+      // late-night hotel or flight destination).
+      const target = parseTimeStart(timeText);
+      if (target !== null) {
+        let best = null;
+        let bestDiff = Infinity;
+        for (const stop of day.stops) {
+          if (stop.kind !== 'place' || !Number.isFinite(stop.lat) || !Number.isFinite(stop.lng)) continue;
+          const start = parseTimeStart(stop.time);
+          if (start === null) continue;
+          const diff = Math.abs(start - target);
+          if (diff < bestDiff) { best = stop; bestDiff = diff; }
+        }
+        if (best) return { lat: best.lat, lng: best.lng };
+      }
       for (let i = day.stops.length - 1; i >= 0; i -= 1) {
         const stop = day.stops[i];
         if (stop.kind === 'place' && Number.isFinite(stop.lat) && Number.isFinite(stop.lng)) return { lat: stop.lat, lng: stop.lng };
@@ -776,6 +895,45 @@
       }
     }
     return { lat: 35.2, lng: 113.5 };
+  }
+
+  function clearPointPickUi() {
+    state.pickingPoint = false;
+    document.body.classList.remove('picking-point');
+    const help = $('mapHelp');
+    if (help && help.dataset && help.dataset.pickOriginal) {
+      help.textContent = help.dataset.pickOriginal;
+      delete help.dataset.pickOriginal;
+    }
+  }
+  function readStopPointInputs() {
+    const latText = $('stopLat').value.trim();
+    const lngText = $('stopLng').value.trim();
+    if (!latText && !lngText) return null;
+    const lat = Number(latText);
+    const lng = Number(lngText);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -85 || lat > 85 || lng < -180 || lng > 180) return { invalid: true };
+    return { lat, lng };
+  }
+  function updateStopPointNote() {
+    const point = readStopPointInputs();
+    if (point && !point.invalid) {
+      $('stopLocationNote').textContent = '地图位置（GCJ-02）：' + point.lat.toFixed(4) + ', ' + point.lng.toFixed(4) + '。保存后生效。';
+    }
+  }
+  function beginPointPick() {
+    if (!map) return;
+    const help = $('mapHelp');
+    if (help) {
+      if (!help.dataset.pickOriginal) help.dataset.pickOriginal = help.textContent;
+      help.textContent = '正在选点：点击地图上要放置的位置（按 Esc 取消）';
+    }
+    map.closePopup();
+    stopDialog.close();
+    state.pickingPoint = true;
+    document.body.classList.add('picking-point');
+    if (window.innerWidth <= 900) document.querySelector('.map-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    showToast('请在地图上点击准确位置；按 Esc 取消。', 'info');
   }
 
   function fillDateSelect(selected) {
@@ -789,6 +947,7 @@
     const info = stopId ? findStop(stopId) : null;
     if (stopId && !info) return;
     if (map) map.closePopup();
+    clearPointPickUi();
     const day = info ? info.day : (findDayById(dayId) || (state.filter !== 'all' ? findDayById(state.filter) : state.trip.days[0]));
     const stop = info ? info.stop : null;
     const isFlight = Boolean(stop && stop.kind === 'flight');
@@ -813,12 +972,22 @@
       typeSel.value = currentType;
     }
     const noteEl = $('stopLocationNote');
+    const editorEl = $('stopPointEditor');
     if (isFlight) {
       noteEl.textContent = '拖动地图上的 ✈ 标记可整体平移航班弧线；两端的机场文字只是说明，不会移动端点和弧线。';
+      editorEl.hidden = true;
+      $('stopLat').value = '';
+      $('stopLng').value = '';
     } else if (stop) {
-      noteEl.textContent = '已定位（GCJ-02）：' + stop.lat.toFixed(3) + ', ' + stop.lng.toFixed(3) + '。直接拖动地图标记微调位置；改地点文字不会自动移动标记。';
+      editorEl.hidden = false;
+      $('stopLat').value = stop.lat.toFixed(6);
+      $('stopLng').value = stop.lng.toFixed(6);
+      noteEl.textContent = '已定位（GCJ-02）：' + stop.lat.toFixed(3) + ', ' + stop.lng.toFixed(3) + '。改地点文字不会自动移动；可修改坐标或点「在地图上选点」。';
     } else {
-      noteEl.textContent = '新站点先放在当天路线附近（最近一站的位置）；保存后拖动地图标记，把它移到准确位置。';
+      editorEl.hidden = false;
+      $('stopLat').value = '';
+      $('stopLng').value = '';
+      noteEl.textContent = '新站点默认按时间放在相近站点附近；点「在地图上选点」可精确定位，保存后也能拖动标记。';
     }
     const play = stop && stop.play ? stop.play : null;
     $('playDetails').open = Boolean(play) || (!info && (typeSel.value === 'sight' || typeSel.value === 'food'));
@@ -880,13 +1049,25 @@
     const type = isFlight ? 'flight' : ($('stopType').value || 'other');
     if (!isFlight && !TYPE_LABEL[type]) { showError('类型无效。'); return; }
     const play = isFlight ? null : readPlayFromForm();
+    let chosenPoint = null;
+    let usedAutoPoint = false;
+    if (!isFlight) {
+      const pointInput = readStopPointInputs();
+      if (pointInput && pointInput.invalid) { showError('纬度/经度格式无效：纬度填 -85~85，经度填 -180~180。'); return; }
+      if (pointInput) chosenPoint = pointInput;
+      else if (info) chosenPoint = { lat: info.stop.lat, lng: info.stop.lng };
+      else { chosenPoint = fallbackStopPoint(targetDay, time); usedAutoPoint = true; }
+    }
     const next = cloneData(state.trip);
     let savedStop;
+    let mappedPoint = false;
     if (info) {
       savedStop = { ...info.stop, time, place, note, costNote };
       if (!isFlight) {
         savedStop.type = type;
         if (play) savedStop.play = play; else delete savedStop.play;
+        if (chosenPoint && (Math.abs(savedStop.lat - chosenPoint.lat) > 1e-9 || Math.abs(savedStop.lng - chosenPoint.lng) > 1e-9)) mappedPoint = true;
+        if (chosenPoint) { savedStop.lat = chosenPoint.lat; savedStop.lng = chosenPoint.lng; }
       }
       if (info.day.id === targetDayId) {
         const target = next.days.find((d) => d.id === targetDayId);
@@ -898,7 +1079,7 @@
         target.stops.push(savedStop);
       }
     } else {
-      const point = fallbackStopPoint(targetDay);
+      const point = chosenPoint || fallbackStopPoint(targetDay, time);
       savedStop = {
         id: newStopId(), time, place, note, kind: 'place', lat: point.lat, lng: point.lng,
         type, costNote, ...(play ? { play } : {}),
@@ -906,12 +1087,19 @@
       next.days.find((d) => d.id === targetDayId).stops.push(savedStop);
     }
     const newFilter = state.filter !== 'all' && state.filter !== targetDayId ? targetDayId : null;
+    const placeChanged = Boolean(info && !isFlight && info.stop.place !== place);
+    let successMessage;
+    if (info) {
+      successMessage = placeChanged && !mappedPoint ? '文字已更新；地图位置仍是旧坐标。如需移动，请点「编辑」后使用「在地图上选点」。' : '修改已保存并同步。';
+    } else {
+      successMessage = usedAutoPoint ? '站点已新增；位置暂按时间相近站点放置，请点「编辑」→「在地图上选点」或拖动标记调整。' : '站点已新增；已保存你指定的地图位置。';
+    }
     setButtonBusy($('stopSaveBtn'), true, '保存中…', '保存');
     const ok = await saveData(next, {
-      successMessage: info ? '修改已保存并同步。' : '站点已新增；可拖动地图标记调整位置。',
+      successMessage,
       selectStopId: savedStop.id,
       filterAfter: newFilter,
-      fitAfter: Boolean(newFilter),
+      fitAfter: Boolean(newFilter) || !info || mappedPoint,
     });
     setButtonBusy($('stopSaveBtn'), false, '保存中…', '保存');
     if (ok) {
@@ -1035,6 +1223,28 @@
     if (!ok) renderMap();
   }
 
+  async function handleMarkerGroupDrag(stopIds, latlng) {
+    if (state.saving) { showToast('正在保存，请稍后再拖动。', 'info'); renderMap(); return; }
+    const ids = new Set(stopIds);
+    const next = cloneData(state.trip);
+    let moved = 0;
+    for (const day of next.days) {
+      for (const stop of day.stops) {
+        if (!ids.has(stop.id) || stop.kind === 'flight') continue;
+        stop.lat = latlng.lat;
+        stop.lng = latlng.lng;
+        moved += 1;
+      }
+    }
+    if (!moved) { renderMap(); return; }
+    const ok = await saveData(next, {
+      successMessage: moved > 1 ? '同一地点的 ' + moved + ' 条记录坐标已更新并保存。' : '地图位置已校正并保存。',
+      selectStopId: stopIds[0],
+    });
+    state.draggingStopId = null;
+    if (!ok) renderMap();
+  }
+
   async function handleAction(action, trigger) {
     if (state.saving) { showToast('正在保存，请稍候…', 'info'); return; }
     const stopId = trigger.dataset.stopId || '';
@@ -1072,55 +1282,113 @@
     if (!ok) renderEverything({ fit: false, preserveScroll: true });
   }
 
-  function loadPackingChecked() {
+  function loadCheckSet(storageKey) {
     try {
-      const parsed = JSON.parse(window.localStorage.getItem(PACKING_KEY) || '[]');
+      const parsed = JSON.parse(window.localStorage.getItem(storageKey) || '[]');
       return new Set(Array.isArray(parsed) ? parsed : []);
     } catch {
       return new Set();
     }
   }
-  function savePackingChecked(checked) {
-    try { window.localStorage.setItem(PACKING_KEY, JSON.stringify([...checked])); } catch { /* storage can be disabled */ }
+  function saveCheckSet(storageKey, checked) {
+    try { window.localStorage.setItem(storageKey, JSON.stringify([...checked])); } catch { /* storage can be disabled */ }
   }
-  function updatePackingProgress() {
-    const body = $('packingBody');
-    if (!body) return;
-    const boxes = [...body.querySelectorAll('input[data-pack-id]')];
-    const done = boxes.filter((box) => box.checked).length;
-    const progress = $('packingProgress');
-    if (progress) progress.textContent = '已准备 ' + done + ' / ' + boxes.length;
+  function checklistModelFor(trip, list) {
+    const meta = (trip && trip.meta) || {};
+    return list === 'todo' ? (meta.todo || null) : (meta.packing || null);
   }
-  function openPacking() {
-    const meta = state.trip.meta || {};
-    const pack = meta.packing;
-    if (!pack || !Array.isArray(pack.categories)) {
-      $('packingBody').innerHTML = '<p class="form-hint">这份行程还没有携带清单。</p>';
-      if (!packingDialog.open) packingDialog.showModal();
-      return;
+  function checklistStorageKey(list) { return list === 'todo' ? TODO_KEY : PACKING_KEY; }
+  function loadChecklistChecked(list) { return loadCheckSet(checklistStorageKey(list)); }
+  function checklistItemKey(catId, itemId) { return catId + ':' + itemId; }
+  function findChecklistItem(model, catId, itemId) {
+    if (!model || !Array.isArray(model.categories)) return null;
+    const catIndex = model.categories.findIndex((cat) => String(cat.id) === String(catId));
+    if (catIndex === -1) return null;
+    const cat = model.categories[catIndex];
+    if (!Array.isArray(cat.items)) return null;
+    const itemIndex = cat.items.findIndex((item) => String(item && item.id != null ? item.id : '') === String(itemId));
+    if (itemIndex === -1) return null;
+    return { catIndex, itemIndex, cat, item: cat.items[itemIndex] };
+  }
+  function newChecklistItemId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return 'item-' + window.crypto.randomUUID();
+    return 'item-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  }
+  function updateChecklistProgress(list, model) {
+    const progress = $(list === 'todo' ? 'todoProgress' : 'packingProgress');
+    if (!progress || !model || !Array.isArray(model.categories)) return;
+    const checked = loadChecklistChecked(list);
+    let total = 0, done = 0;
+    for (const cat of model.categories) {
+      for (const item of (Array.isArray(cat.items) ? cat.items : [])) {
+        total += 1;
+        if (checked.has(checklistItemKey(String(cat.id), String(item && item.id != null ? item.id : '')))) done += 1;
+      }
     }
-    const checked = loadPackingChecked();
-    const sections = pack.categories.map((cat) => {
+    progress.textContent = (list === 'todo' ? '已确认 ' : '已准备 ') + done + ' / ' + total;
+  }
+  function checklistSectionsHtml(list, pack) {
+    const checked = loadChecklistChecked(list);
+    return pack.categories.map((cat) => {
       const catId = String(cat.id || 'cat');
       const items = Array.isArray(cat.items) ? cat.items : [];
+      const rows = items.map((item, i) => {
+        const id = String(item && item.id != null ? item.id : i);
+        const text = typeof item === 'string' ? item : (item && item.text) || '';
+        const key = checklistItemKey(catId, id);
+        const editing = checklistEditing && checklistEditing.list === list && checklistEditing.catId === catId && checklistEditing.itemId === id;
+        if (!STATIC_MODE && editing) {
+          return '<div class="checklist-row editing">' +
+            '<input class="checklist-edit-input" type="text" maxlength="240" value="' + esc(text) + '" aria-label="修改内容">' +
+            '<span class="checklist-ops">' +
+              '<button type="button" class="check-op primary" data-checklist-action="save-edit" data-list="' + list + '">保存</button>' +
+              '<button type="button" class="check-op" data-checklist-action="cancel-edit" data-list="' + list + '">取消</button>' +
+            '</span>' +
+          '</div>';
+        }
+        return '<div class="checklist-row">' +
+          '<label class="packing-item"><input type="checkbox" data-check-id="' + esc(key) + '" data-check-list="' + list + '"' + (checked.has(key) ? ' checked' : '') + '><span>' + esc(text) + '</span></label>' +
+          (STATIC_MODE ? '' : '<span class="checklist-ops">' +
+            '<button type="button" class="check-op" data-checklist-action="edit" data-list="' + list + '" data-cat-id="' + esc(catId) + '" data-item-id="' + esc(id) + '" title="修改文字" aria-label="修改这一项">改</button>' +
+            '<button type="button" class="check-op danger" data-checklist-action="delete" data-list="' + list + '" data-cat-id="' + esc(catId) + '" data-item-id="' + esc(id) + '" title="删除这一项" aria-label="删除这一项">删</button>' +
+          '</span>') +
+        '</div>';
+      }).join('');
       return '<section class="packing-section">' +
         '<h3>' + esc(cat.title || '') + '</h3>' +
-        '<div class="packing-items">' + items.map((item, i) => {
-          const id = catId + ':' + String((item && item.id) || i);
-          const text = typeof item === 'string' ? item : (item && item.text) || '';
-          return '<label class="packing-item"><input type="checkbox" data-pack-id="' + esc(id) + '"' + (checked.has(id) ? ' checked' : '') + '><span>' + esc(text) + '</span></label>';
-        }).join('') + '</div>' +
+        '<div class="packing-items">' + rows + '</div>' +
+        (STATIC_MODE ? '' : '<form class="checklist-add" data-checklist-add="' + list + '" data-cat-id="' + esc(catId) + '">' +
+          '<input type="text" maxlength="240" placeholder="添加到「' + esc(cat.title || '') + '」…" aria-label="添加一项">' +
+          '<button type="submit" class="check-op primary" aria-label="添加到' + esc(cat.title || '') + '">＋</button>' +
+        '</form>') +
         '</section>';
     }).join('');
+  }
+  function renderChecklistBody(list) {
+    const body = $(list === 'todo' ? 'todoBody' : 'packingBody');
+    if (!body) return;
+    const meta = state.trip.meta || {};
+    const pack = checklistModelFor(state.trip, list);
+    if (!pack || !Array.isArray(pack.categories)) {
+      body.innerHTML = '<p class="form-hint">' + (list === 'todo' ? '这份行程还没有注意事项清单。' : '这份行程还没有携带清单。') + '</p>';
+      return;
+    }
     const notes = Array.isArray(pack.notes) ? pack.notes : [];
-    $('packingBody').innerHTML =
-      '<p class="guide-intro">' + esc(pack.intro || '') + '</p>' +
-      '<div class="guide-progress"><strong id="packingProgress"></strong><span>勾选只保存在当前浏览器</span></div>' +
-      '<div class="packing-grid">' + sections + '</div>' +
+    const intro = STATIC_MODE && list === 'todo'
+      ? '可勾选的出发前注意事项：门票、预约、交通和天气。勾选只保存在当前浏览器。'
+      : (pack.intro || '');
+    body.innerHTML =
+      '<p class="guide-intro">' + esc(intro) + '</p>' +
+      '<div class="guide-progress"><strong id="' + (list === 'todo' ? 'todoProgress' : 'packingProgress') + '"></strong><span>' + (STATIC_MODE ? '勾选只保存在当前浏览器' : '勾选只保存在当前浏览器 · 「改 / 删」和底部输入框可编辑') + '</span></div>' +
+      '<div class="packing-grid">' + checklistSectionsHtml(list, pack) + '</div>' +
       (notes.length ? '<div class="guide-notes"><h3>打包提醒</h3><ul>' + notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul></div>' : '') +
-      '<p class="guide-date">整理于 ' + esc(meta.guidesDate || meta.verified || '') + ' · 清单内容不随勾选上传</p>';
+      '<p class="guide-date">整理于 ' + esc(meta.guidesDate || meta.verified || '') + ' · ' + (STATIC_MODE ? '只读展示 · 勾选保存在本机' : '勾选保存在本机，文字修改会同步到共享行程') + '</p>';
+    updateChecklistProgress(list, pack);
+  }
+  function openPacking() {
+    checklistEditing = null;
+    renderChecklistBody('packing');
     if (!packingDialog.open) packingDialog.showModal();
-    updatePackingProgress();
   }
   function openGifts() {
     const meta = state.trip.meta || {};
@@ -1155,17 +1423,111 @@
     if (!giftsDialog.open) giftsDialog.showModal();
   }
 
+  async function saveChecklistEdit(list) {
+    if (!checklistEditing) return;
+    const input = document.querySelector('.checklist-edit-input');
+    const text = input ? input.value.trim() : '';
+    if (!text) { showToast('内容不能为空。', 'info'); return; }
+    if (state.saving) { showToast('正在保存，请稍候…', 'info'); return; }
+    const next = cloneData(state.trip);
+    const model = checklistModelFor(next, list);
+    const found = findChecklistItem(model, checklistEditing.catId, checklistEditing.itemId);
+    if (!found) { checklistEditing = null; renderChecklistBody(list); return; }
+    if (found.item.text === text) { checklistEditing = null; renderChecklistBody(list); return; }
+    found.item.text = text;
+    const ok = await saveData(next, { successMessage: '已修改清单内容，并同步到所有设备。' });
+    if (ok) checklistEditing = null;
+    renderChecklistBody(list);
+  }
+
+  async function addChecklistItem(list, catId, text) {
+    if (state.saving) { showToast('正在保存，请稍候…', 'info'); return; }
+    const next = cloneData(state.trip);
+    const model = checklistModelFor(next, list);
+    if (!model || !Array.isArray(model.categories)) return;
+    const cat = model.categories.find((c) => String(c.id) === String(catId));
+    if (!cat) return;
+    if (!Array.isArray(cat.items)) cat.items = [];
+    cat.items.push({ id: newChecklistItemId(), text });
+    const ok = await saveData(next, { successMessage: '已添加一项，并同步到所有设备。' });
+    if (ok) checklistEditing = null;
+    renderChecklistBody(list);
+  }
+
+  async function deleteChecklistItem(list, catId, itemId) {
+    if (state.saving) { showToast('正在保存，请稍候…', 'info'); return; }
+    const model = checklistModelFor(state.trip, list);
+    const found = findChecklistItem(model, catId, itemId);
+    if (!found) return;
+    const itemText = found.item.text;
+    if (!window.confirm('确定删除「' + itemText.slice(0, 36) + '」吗？')) return;
+    const next = cloneData(state.trip);
+    const nextModel = checklistModelFor(next, list);
+    const nextCat = nextModel.categories.find((c) => String(c.id) === String(catId));
+    nextCat.items.splice(found.itemIndex, 1);
+    const checked = loadChecklistChecked(list);
+    if (checked.delete(checklistItemKey(catId, itemId))) saveCheckSet(checklistStorageKey(list), checked);
+    const ok = await saveData(next, { successMessage: '已删除一项。' });
+    if (ok) checklistEditing = null;
+    renderChecklistBody(list);
+  }
+
+  async function handleChecklistClick(event) {
+    const btn = event.target && event.target.closest && event.target.closest('[data-checklist-action]');
+    if (!btn) return;
+    event.preventDefault();
+    const list = btn.dataset.list === 'todo' ? 'todo' : 'packing';
+    const action = btn.dataset.checklistAction;
+    if (state.saving) { showToast('正在保存，请稍候…', 'info'); return; }
+    if (action === 'edit') {
+      checklistEditing = { list, catId: btn.dataset.catId, itemId: btn.dataset.itemId };
+      renderChecklistBody(list);
+      window.setTimeout(() => {
+        const input = document.querySelector('.checklist-edit-input');
+        if (input) { input.focus(); input.select(); }
+      }, 0);
+    } else if (action === 'cancel-edit') {
+      checklistEditing = null;
+      renderChecklistBody(list);
+    } else if (action === 'save-edit') {
+      await saveChecklistEdit(list);
+    } else if (action === 'delete') {
+      await deleteChecklistItem(list, btn.dataset.catId, btn.dataset.itemId);
+    }
+  }
+
+  async function handleChecklistSubmit(event) {
+    const form = event.target && event.target.closest && event.target.closest('form[data-checklist-add]');
+    if (!form) return;
+    event.preventDefault();
+    const input = form.querySelector('input[type="text"]');
+    const text = input ? input.value.trim() : '';
+    if (!text) { if (input) input.focus(); return; }
+    await addChecklistItem(form.dataset.checklistAdd === 'todo' ? 'todo' : 'packing', form.dataset.catId, text);
+  }
+
+  function handleChecklistChange(event) {
+    const box = event.target && event.target.closest && event.target.closest('input[data-check-id]');
+    if (!box) return;
+    const list = box.dataset.checkList === 'todo' ? 'todo' : 'packing';
+    const checked = loadChecklistChecked(list);
+    if (box.checked) checked.add(box.dataset.checkId); else checked.delete(box.dataset.checkId);
+    saveCheckSet(checklistStorageKey(list), checked);
+    updateChecklistProgress(list, checklistModelFor(state.trip, list));
+  }
+
   function openMemo() {
+    checklistEditing = null;
     const meta = state.trip.meta || {};
-    const notes = Array.isArray(meta.importantNotes) ? meta.importantNotes : [];
     const sources = Array.isArray(meta.sources) ? meta.sources.filter((s) => Array.isArray(s) && s.length >= 2) : [];
     $('memoBody').innerHTML =
+      '<div id="todoBody"></div>' +
       '<section class="memo-section"><h3>天气趋势</h3><div class="memo-weather">' + esc(meta.weather || '') + '</div></section>' +
-      '<section class="memo-section"><h3>重要提醒</h3><ul>' + notes.map((note) => '<li>' + esc(note) + '</li>').join('') + '</ul></section>' +
       '<section class="memo-section"><h3>预算口径与可玩性</h3><p>' + esc(meta.budgetBasis || '') + '</p><p>' + esc(meta.playBasis || '') + '</p></section>' +
       '<section class="memo-section"><h3>信息来源</h3><div class="memo-sources">' + sources.map((s) => '<a href="' + esc(s[1]) + '" target="_blank" rel="noreferrer noopener">' + esc(s[0]) + ' ↗</a>').join('') + '</div></section>' +
       '<p class="form-hint">信息核验 ' + esc(meta.verified || '') + '；票务、开放时间与价格可能调整，出发前以官方公告为准。</p>';
     if (!memoDialog.open) memoDialog.showModal();
+    renderChecklistBody('todo');
   }
 
   function exportTrip() {
@@ -1255,22 +1617,44 @@
 
     $('stopForm').addEventListener('submit', submitStopForm);
     $('budgetForm').addEventListener('submit', submitBudgetForm);
+    $('stopPickOnMap').addEventListener('click', beginPointPick);
+    $('stopLat').addEventListener('input', updateStopPointNote);
+    $('stopLng').addEventListener('input', updateStopPointNote);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !state.pickingPoint) return;
+      event.preventDefault();
+      clearPointPickUi();
+      updateStopPointNote();
+      if (!stopDialog.open) stopDialog.showModal();
+      showToast('已取消地图选点。', 'info');
+    });
+    if (map) {
+      map.on('click', (event) => {
+        if (!state.pickingPoint) return;
+        clearPointPickUi();
+        $('stopLat').value = event.latlng.lat.toFixed(6);
+        $('stopLng').value = event.latlng.lng.toFixed(6);
+        updateStopPointNote();
+        if (!stopDialog.open) stopDialog.showModal();
+        showToast('地图位置已选好；确认其他内容后点「保存」。', 'success');
+      });
+    }
     $('btnMemo').addEventListener('click', openMemo);
     $('btnPacking').addEventListener('click', openPacking);
     $('btnGifts').addEventListener('click', openGifts);
-    $('packingReset').addEventListener('click', () => {
-      savePackingChecked(new Set());
-      if ($('packingBody')) $('packingBody').querySelectorAll('input[data-pack-id]').forEach((box) => { box.checked = false; });
-      updatePackingProgress();
-    });
-    $('packingBody').addEventListener('change', (event) => {
-      const box = event.target.closest && event.target.closest('input[data-pack-id]');
-      if (!box) return;
-      const checked = loadPackingChecked();
-      if (box.checked) checked.add(box.dataset.packId); else checked.delete(box.dataset.packId);
-      savePackingChecked(checked);
-      updatePackingProgress();
-    });
+    const resetChecklist = (list) => {
+      saveCheckSet(checklistStorageKey(list), new Set());
+      checklistEditing = null;
+      renderChecklistBody(list);
+      showToast(list === 'todo' ? '已清空注意事项的勾选。' : '已清空携带清单的勾选。', 'info');
+    };
+    $('packingReset').addEventListener('click', () => resetChecklist('packing'));
+    $('todoReset').addEventListener('click', () => resetChecklist('todo'));
+    for (const root of [$('packingBody'), $('memoBody')]) {
+      root.addEventListener('click', handleChecklistClick);
+      root.addEventListener('submit', handleChecklistSubmit);
+      root.addEventListener('change', handleChecklistChange);
+    }
     if (!STATIC_MODE) {
       $('btnExport').addEventListener('click', exportTrip);
       $('btnImport').addEventListener('click', () => $('importFile').click());

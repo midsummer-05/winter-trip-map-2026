@@ -27,19 +27,19 @@
         <div class="date-line">2026.12.25 — 12.30 · 六天五晚 · 返程可调</div>
       </div>
       <div class="topbar-actions">
-        <div class="sync-indicator" id="syncIndicator" data-state="saved" role="status" aria-live="polite" title="GitHub Pages 只读展示，不会上传或修改任何数据">
+        <div class="sync-indicator" id="syncIndicator" data-state="saved" role="status" aria-live="polite" title="GitHub Pages 只读展示：不会上传或修改任何数据">
           <span class="sync-dot" aria-hidden="true"></span><span id="syncText">只读展示</span>
         </div>
         <span class="actions-break" aria-hidden="true"></span>
         <button class="hbtn" id="btnPacking" type="button">携带清单</button>
         <button class="hbtn" id="btnGifts" type="button">特产礼品</button>
-        <button class="hbtn" id="btnMemo" type="button">行前备忘</button>
+        <button class="hbtn" id="btnMemo" type="button">注意事项</button>
       </div>
     </header>
 
     <div class="readonly-banner" role="note">
       <strong>GitHub Pages 只读展示</strong>
-      <span>预算、可玩性与票务信息可直接查看；行程内容只读，分摊人数可在这台设备上切换。</span>
+      <span>预算、可玩性与票务信息可直接查看；行程内容只读，分摊人数和清单勾选只保存在这台设备。</span>
     </div>
 
     <main class="workspace">
@@ -49,8 +49,8 @@
           <div class="map-budget" id="mapBudget" aria-live="polite"></div>
         </div>
         <div class="map-wrap">
-          <div id="map" aria-label="可编辑旅行地图"></div>
-          <div class="map-help" id="mapHelp">点击标记看详情 · 只读展示</div>
+          <div id="map" aria-label="旅行地图"></div>
+          <div class="map-help" id="mapHelp">点击标记看详情 · 起/终为每日路线端点 · 同位置合并标点</div>
           <div class="map-alert" id="mapAlert" hidden>
             <span id="mapAlertText">底图加载异常，请检查网络。</span>
             <button type="button" id="mapRetry">重试</button>
@@ -59,7 +59,7 @@
       </section>
 
       <aside class="side-panel" id="sidePanel" aria-label="行程与预算">
-        <div class="loading-card" id="loadingCard">正在读取共享行程…</div>
+        <div class="loading-card" id="loadingCard">正在载入只读行程…</div>
       </aside>
     </main>
   </div>
@@ -83,7 +83,15 @@
         <label class="field"><span>地点或路线</span><input id="stopPlace" type="text" placeholder="例如：中央大街 / 酒店" autocomplete="off" required></label>
         <div class="field-grid">
           <label class="field"><span>类型</span><select id="stopType"></select></label>
-          <div class="field"><span>地图位置</span><div class="location-note" id="stopLocationNote">保存后可拖动地图标记微调位置</div></div>
+        </div>
+        <div class="field" id="stopPointField">
+          <span>地图位置 <small>坐标是 GCJ-02；不填则按时间相近的站点暂放</small></span>
+          <div class="location-note" id="stopLocationNote">保存后可拖动地图标记微调位置</div>
+          <div class="stop-point-editor" id="stopPointEditor">
+            <label class="point-field">纬度 <input id="stopLat" type="number" min="-85" max="85" step="0.000001" inputmode="decimal" placeholder="自动"></label>
+            <label class="point-field">经度 <input id="stopLng" type="number" min="-180" max="180" step="0.000001" inputmode="decimal" placeholder="自动"></label>
+            <button type="button" class="btn btn-ghost btn-small" id="stopPickOnMap">在地图上选点</button>
+          </div>
         </div>
         <label class="field"><span>备注</span><textarea id="stopNote" rows="3" placeholder="交通、集合、注意事项…"></textarea></label>
         <label class="field"><span>预算注记 <small>显示在站点卡上，不自动计入当日合计</small></span><input id="stopCostNote" type="text" placeholder="例如：地铁约 ¥4/人；门票 ¥328/人" autocomplete="off"></label>
@@ -177,13 +185,14 @@
   <dialog class="modal modal-memo" id="memoDialog" aria-labelledby="memoDialogTitle">
     <div class="modal-head">
       <div>
-        <div class="kicker">TRIP NOTES</div>
-        <h2 id="memoDialogTitle">行前备忘</h2>
+        <div class="kicker">TRIP CHECKLIST &amp; NOTES</div>
+        <h2 id="memoDialogTitle">行前注意事项</h2>
       </div>
       <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
     </div>
     <div class="modal-body" id="memoBody"></div>
     <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="todoReset">重置勾选</button>
       <button type="button" class="btn btn-primary" data-close-dialog>知道了</button>
     </div>
   </dialog>

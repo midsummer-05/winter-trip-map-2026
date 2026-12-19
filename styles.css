@@ -90,16 +90,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .sync-indicator[data-state="saved"] { color: #aee9d4; }
 @keyframes pulse { 50% { opacity: .35; } }
 
-/* GitHub Pages read-only edition */
-.readonly-banner {
-  flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 9px;
-  padding: 8px 16px;
-  color: #2c4a57; background: #e8f3f1; border-bottom: 1px solid #cfe1df;
-  font-size: 12px; line-height: 1.45; text-align: center;
-}
-.readonly-banner strong { color: #0b6068; white-space: nowrap; }
-.readonly-banner span { color: #55717c; }
-
 /* Layout */
 .workspace {
   flex: 1 1 auto; min-height: 0;
@@ -170,6 +160,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 /* Markers and cluster */
 .trip-marker-wrap { background: transparent !important; border: none !important; }
 .trip-marker {
+  position: relative;
   width: 32px; height: 32px; border-radius: 50%;
   display: grid; place-items: center;
   background: var(--c, #1d6fd8);
@@ -184,8 +175,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .trip-marker.plane { font-size: 16px; background: var(--c, #1d6fd8); font-family: "Segoe UI Symbol", "Apple Color Emoji", sans-serif; }
 .trip-marker-wrap:hover .trip-marker { filter: brightness(1.06); box-shadow: 0 6px 18px rgba(10,30,42,.42), 0 0 0 3px rgba(255,255,255,.36); }
 .trip-marker-wrap.is-selected .trip-marker { box-shadow: 0 0 0 4px rgba(255,255,255,.88), 0 0 0 7px rgba(11,124,132,.42), 0 4px 18px rgba(10,30,42,.4); }
+.route-badge {
+  position: absolute; top: -11px; z-index: 2;
+  min-width: 17px; text-align: center;
+  padding: 1px 4px; border-radius: 999px;
+  font-size: 9px; line-height: 1.3; font-weight: 800; font-style: normal; color: #fff;
+  border: 1.5px solid rgba(255,255,255,.95); box-shadow: 0 2px 5px rgba(10,30,42,.3);
+  pointer-events: none;
+}
+.route-badge.start { left: -6px; background: #0b7c84; }
+.route-badge.end { right: -6px; background: #c25734; }
 .trip-cluster { background: transparent !important; border: none !important; }
 .trip-cluster-inner {
+  position: relative;
   width: 44px; height: 44px; border-radius: 50%;
   display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 14px;
   background: var(--cluster-color, var(--navy));
@@ -215,6 +217,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .popup-actions { margin-top: 9px; display: flex; justify-content: flex-end; }
 .popup-edit-btn { border: 1px solid #cfdfe2; border-radius: 8px; background: #fff; padding: 5px 10px; font-size: 11px; cursor: pointer; color: #1a5260; font-weight: 600; }
 .popup-edit-btn:hover { background: #edf7f6; }
+.popup-group { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #d4dfe2; display: flex; flex-direction: column; gap: 3px; font-size: 11px; line-height: 1.5; color: #536b77; }
+.popup-group b { font-size: 10.5px; color: #2a5662; }
 
 /* Side panel overview */
 .loading-card, .load-error { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 14px; }
@@ -411,7 +415,6 @@ dialog.modal-memo[open] { display: flex; }
   .actions-break { display: block; flex-basis: 100%; height: 0; margin: 0; padding: 0; }
   .hbtn { padding: 6px 9px; font-size: 11.5px; }
   .sync-indicator { padding: 6px 8px; font-size: 10.5px; margin-right: auto; }
-  .readonly-banner { padding: 7px 12px; font-size: 11px; flex-wrap: wrap; gap: 2px 8px; }
   .workspace { display: flex; flex-direction: column; gap: 11px; padding: 10px 9px 20px; }
   .map-panel { height: min(56dvh, 520px); min-height: 360px; border-radius: 18px; flex: 0 0 auto; }
   .side-panel { overflow: visible; padding: 11px 10px 22px; border-radius: 18px; }
@@ -480,6 +483,20 @@ dialog.modal-memo[open] { display: flex; }
 .packing-item { display: flex; gap: 7px; align-items: flex-start; font-size: 11.6px; line-height: 1.55; color: #3d5965; cursor: pointer; }
 .packing-item input { flex: 0 0 auto; width: 15px; height: 15px; margin: 1px 0 0; accent-color: #0b7c84; }
 .packing-item input:checked + span { color: #8a9da3; text-decoration: line-through; }
+.checklist-row { display: flex; align-items: flex-start; gap: 5px; }
+.checklist-row .packing-item { flex: 1 1 auto; min-width: 0; }
+.checklist-ops { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; margin-top: -1px; }
+.check-op { border: 1px solid transparent; border-radius: 6px; background: transparent; color: #6a838c; cursor: pointer; padding: 2px 5px; font-size: 10px; line-height: 1.45; white-space: nowrap; }
+.check-op:hover { background: #edf6f5; color: #0a6068; border-color: #d7e8e7; }
+.check-op.primary { background: #e7f4f3; color: #0b6b73; border-color: #cce3e2; }
+.check-op.danger:hover { background: #fff0ed; color: #b2432b; border-color: #f0cec6; }
+.checklist-add { display: flex; gap: 4px; margin-top: 7px; padding-top: 6px; border-top: 1px dashed #dfeae9; }
+.checklist-add input { flex: 1 1 auto; min-width: 0; border: 1px solid #d3e0e1; border-radius: 7px; padding: 4px 6px; font-size: 11px; line-height: 1.4; color: #33505e; background: #fff; }
+.checklist-add input:focus { outline: none; border-color: #6cb5b8; box-shadow: 0 0 0 2px rgba(37,143,150,.1); }
+.checklist-add .check-op { border-color: #cbdcdd; background: #eff7f6; padding: 3px 7px; font-size: 12px; }
+dialog.modal form.checklist-add { flex-direction: row; align-items: stretch; max-height: none; margin: 7px 0 0; padding: 6px 0 0; }
+dialog.modal form.checklist-add .check-op { flex: 0 0 auto; }
+.checklist-edit-input { flex: 1 1 auto; min-width: 0; border: 1px solid #69b2b7; border-radius: 7px; padding: 4px 6px; font-size: 11.5px; line-height: 1.45; color: #223c4a; background: #fff; box-shadow: 0 0 0 2px rgba(37,143,150,.08); }
 .guide-notes { margin-top: 14px; border: 1px solid #efdfca; background: #fff7eb; border-radius: 11px; padding: 10px 12px; color: #684c33; }
 .guide-notes h3 { margin: 0 0 6px; font-size: 12.5px; color: #8a5323; }
 .guide-notes ul { margin: 0; padding-left: 18px; }
@@ -510,6 +527,13 @@ dialog.modal-memo[open] { display: flex; }
 .split-select:focus-visible { outline: 2px solid #79c8cb; outline-offset: 2px; }
 .split-fact { margin: 6px 0 0; padding: 5px 8px; border-radius: 8px; background: #eef7f7; border: 1px solid #d6e9e9; color: #406572; font-size: 10.7px; line-height: 1.5; }
 .split-dialog-hint { margin: 0 0 9px; font-size: 11.5px; line-height: 1.5; color: #0d6e76; background: #edf7f7; border: 1px solid #d2e7e8; border-radius: 8px; padding: 6px 8px; }
+.stop-point-editor { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 7px; }
+.stop-point-editor[hidden] { display: none; }
+.point-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: #65808b; }
+.point-field input { width: 118px; border: 1px solid #cddadd; background: #fff; border-radius: 8px; padding: 6px 7px; color: var(--ink); font-size: 12px; line-height: 1.35; }
+.btn-small { padding: 6px 9px; font-size: 11px; line-height: 1.25; border-radius: 8px; }
+body.picking-point #map { cursor: crosshair !important; }
+body.picking-point #mapHelp { background: #fff1c9; color: #7a4a00; font-weight: 700; }
 @media (max-width: 620px) {
   .packing-grid, .gift-combos { grid-template-columns: 1fr; }
   .packing-section { padding: 9px 10px 8px; }
@@ -521,4 +545,17 @@ dialog.modal-memo[open] { display: flex; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* GitHub Pages read-only edition */
+.readonly-banner {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 9px;
+  padding: 8px 16px;
+  color: #2c4a57; background: #e8f3f1; border-bottom: 1px solid #cfe1df;
+  font-size: 12px; line-height: 1.45; text-align: center;
+}
+.readonly-banner strong { color: #0b6068; white-space: nowrap; }
+.readonly-banner span { color: #55717c; }
+@media (max-width: 620px) {
+  .readonly-banner { padding: 7px 12px; font-size: 11px; flex-wrap: wrap; gap: 2px 8px; }
 }
