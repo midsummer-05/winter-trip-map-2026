@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#102a43">
+  <meta name="robots" content="noindex,nofollow">
+  <title>一路向北 · 旅行地图｜GitHub Pages 只读展示</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b7c84'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='36' font-weight='700' fill='white' font-family='Microsoft YaHei,sans-serif'%3E北%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
+  <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.Default.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">北</div>
+        <div class="brand-copy">
+          <div class="eyebrow">2026 WINTER JOURNEY · 只读展示版</div>
+          <h1>一路向北 · 旅行地图</h1>
+        </div>
+      </div>
+      <div class="topbar-center">
+        <div class="route-line">碣石 → 潮汕 → 天津 → 哈尔滨</div>
+        <div class="date-line">2026.12.25 — 12.30 · 六天五晚 · 返程可调</div>
+      </div>
+      <div class="topbar-actions">
+        <div class="sync-indicator" id="syncIndicator" data-state="saved" role="status" aria-live="polite" title="GitHub Pages 只读展示，不会上传或修改任何数据">
+          <span class="sync-dot" aria-hidden="true"></span><span id="syncText">只读展示</span>
+        </div>
+        <span class="actions-break" aria-hidden="true"></span>
+        <button class="hbtn" id="btnPacking" type="button">携带清单</button>
+        <button class="hbtn" id="btnGifts" type="button">特产礼品</button>
+        <button class="hbtn" id="btnMemo" type="button">行前备忘</button>
+      </div>
+    </header>
+
+    <div class="readonly-banner" role="note">
+      <strong>GitHub Pages 只读展示</strong>
+      <span>预算、可玩性与票务信息可直接查看；行程内容只读，分摊人数可在这台设备上切换。</span>
+    </div>
+
+    <main class="workspace">
+      <section class="map-panel" aria-label="行程地图">
+        <div class="map-toolbar">
+          <div class="day-tabs" id="dayTabs" role="tablist" aria-label="按日期筛选"></div>
+          <div class="map-budget" id="mapBudget" aria-live="polite"></div>
+        </div>
+        <div class="map-wrap">
+          <div id="map" aria-label="可编辑旅行地图"></div>
+          <div class="map-help" id="mapHelp">点击标记看详情 · 只读展示</div>
+          <div class="map-alert" id="mapAlert" hidden>
+            <span id="mapAlertText">底图加载异常，请检查网络。</span>
+            <button type="button" id="mapRetry">重试</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-panel" id="sidePanel" aria-label="行程与预算">
+        <div class="loading-card" id="loadingCard">正在读取共享行程…</div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog class="modal" id="stopDialog" aria-labelledby="stopDialogTitle">
+    <form id="stopForm" novalidate>
+      <div class="modal-head">
+        <div>
+          <div class="kicker" id="stopDialogKicker">编辑行程</div>
+          <h2 id="stopDialogTitle">编辑站点</h2>
+        </div>
+        <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="stopModalBody">
+        <input type="hidden" id="stopId">
+        <input type="hidden" id="stopEditDayId">
+        <div class="field-grid">
+          <label class="field"><span>日期</span><select id="stopDate" required></select></label>
+          <label class="field"><span>时间</span><input id="stopTime" type="text" placeholder="例如 09:00–10:00" autocomplete="off" required></label>
+        </div>
+        <label class="field"><span>地点或路线</span><input id="stopPlace" type="text" placeholder="例如：中央大街 / 酒店" autocomplete="off" required></label>
+        <div class="field-grid">
+          <label class="field"><span>类型</span><select id="stopType"></select></label>
+          <div class="field"><span>地图位置</span><div class="location-note" id="stopLocationNote">保存后可拖动地图标记微调位置</div></div>
+        </div>
+        <label class="field"><span>备注</span><textarea id="stopNote" rows="3" placeholder="交通、集合、注意事项…"></textarea></label>
+        <label class="field"><span>预算注记 <small>显示在站点卡上，不自动计入当日合计</small></span><input id="stopCostNote" type="text" placeholder="例如：地铁约 ¥4/人；门票 ¥328/人" autocomplete="off"></label>
+        <details class="play-details" id="playDetails">
+          <summary><span>可玩性 / 体验评估</span><small>好玩与方便度、预约、交通、时间冲突</small></summary>
+          <div class="play-form">
+            <div class="field-grid">
+              <label class="field"><span>好玩度（1–5）</span><select id="playFun"><option value="1">1 · 不太值得</option><option value="2">2 · 一般</option><option value="3" selected>3 · 还不错</option><option value="4">4 · 推荐</option><option value="5">5 · 必去</option></select></label>
+              <label class="field"><span>方便度（1–5）</span><select id="playEase"><option value="1">1 · 很麻烦</option><option value="2">2 · 较麻烦</option><option value="3" selected>3 · 一般</option><option value="4">4 · 方便</option><option value="5">5 · 很顺路</option></select></label>
+            </div>
+            <label class="field"><span>标签 <small>用逗号分隔，例如：需预约, 免费, 室外</small></span><input id="playTags" type="text" autocomplete="off"></label>
+            <label class="field"><span>门票 / 预约</span><textarea id="playBooking" rows="2"></textarea></label>
+            <label class="field"><span>交通 / 到达方式</span><textarea id="playAccess" rows="2"></textarea></label>
+            <label class="field"><span>路线冲突 / 建议</span><textarea id="playConflict" rows="2"></textarea></label>
+            <label class="field"><span>一句话判断</span><input id="playVerdict" type="text"></label>
+            <label class="checkline"><input type="checkbox" id="playClear"> <span>清除本站的可玩性 / 体验评估</span></label>
+          </div>
+        </details>
+        <p class="form-error" id="stopError" role="alert" hidden></p>
+        <p class="form-hint" id="stopAddHint" hidden>新站点会先放在当天路线附近；保存后可直接拖动地图标记，把它移到准确位置。</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close-dialog>取消</button>
+        <button type="submit" class="btn btn-primary" id="stopSaveBtn">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal modal-small" id="budgetDialog" aria-labelledby="budgetDialogTitle">
+    <form id="budgetForm" novalidate>
+      <div class="modal-head">
+        <div>
+          <div class="kicker">每日预算 · 2 人基准</div>
+          <h2 id="budgetDialogTitle">编辑当日预算</h2>
+        </div>
+        <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="budgetDayId">
+        <p class="form-hint">这里填写 <b>2 人同行基准</b>的每人金额（房 2 人/间、车 4 座/车）。保存后会按当天选择的分摊人数重新计算；不含机票和购物。</p>
+        <p class="split-dialog-hint" id="budgetSplitHint"></p>
+        <div class="budget-form-grid">
+          <label class="field"><span>车费 · 最低</span><input id="budgetTransportMin" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>车费 · 最高</span><input id="budgetTransportMax" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>住宿 · 最低</span><input id="budgetLodgingMin" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>住宿 · 最高</span><input id="budgetLodgingMax" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>伙食 · 最低</span><input id="budgetFoodMin" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>伙食 · 最高</span><input id="budgetFoodMax" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>门票 · 最低</span><input id="budgetTicketsMin" type="number" min="0" step="1" inputmode="numeric"></label>
+          <label class="field"><span>门票 · 最高</span><input id="budgetTicketsMax" type="number" min="0" step="1" inputmode="numeric"></label>
+        </div>
+        <label class="field"><span>预算说明</span><textarea id="budgetNote" rows="4" placeholder="说明估算依据、是否含机票、备选方案等"></textarea></label>
+        <p class="form-error" id="budgetError" role="alert" hidden></p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close-dialog>取消</button>
+        <button type="submit" class="btn btn-primary" id="budgetSaveBtn">保存预算</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal modal-memo" id="packingDialog" aria-labelledby="packingDialogTitle">
+    <div class="modal-head">
+      <div>
+        <div class="kicker">PACKING CHECKLIST</div>
+        <h2 id="packingDialogTitle">携带清单</h2>
+      </div>
+      <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="packingBody"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="packingReset">重置勾选</button>
+      <button type="button" class="btn btn-primary" data-close-dialog>知道了</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal modal-memo modal-gifts" id="giftsDialog" aria-labelledby="giftsDialogTitle">
+    <div class="modal-head">
+      <div>
+        <div class="kicker">LOCAL GIFTS &amp; SOUVENIRS</div>
+        <h2 id="giftsDialogTitle">特产礼品指南</h2>
+      </div>
+      <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="giftsBody"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-primary" data-close-dialog>知道了</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal modal-memo" id="memoDialog" aria-labelledby="memoDialogTitle">
+    <div class="modal-head">
+      <div>
+        <div class="kicker">TRIP NOTES</div>
+        <h2 id="memoDialogTitle">行前备忘</h2>
+      </div>
+      <button type="button" class="modal-close" data-close-dialog aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="memoBody"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-primary" data-close-dialog>知道了</button>
+    </div>
+  </dialog>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="data/trip.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/markercluster/leaflet.markercluster.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
